@@ -194,34 +194,45 @@ class Turtle extends Serialiser
      */
     protected function serialiseCollection($node, $indent)
     {
-        $turtle = '(';
-        $count = 0;
-        while ($node) {
-            if ($id = $node->getBNodeId()) {
-                $this->outputtedBnodes[$id] = true;
+        $head = $node;
+        $cells = array();
+        $nil = RdfNamespace::get('rdf') . 'nil';
+        while ($node->getUri() !== $nil) {
+            // Parentheses create fresh blank nodes for every cell, including the tail.
+            $id = $node->getBNodeId();
+            if ($id === null or isset($this->outputtedBnodes[$id]) or
+                isset($cells[$id]) or $this->reversePropertyCount($node) > 1) {
+                return $this->serialiseResource($head);
             }
 
-            $value = $node->get('rdf:first');
-            $node = $node->get('rdf:rest');
-            if ($node and $node->hasProperty('rdf:first')) {
-                $count++;
-            }
-
-            if ($value !== null) {
-                $serialised = $this->serialiseObject($value);
-                if ($count) {
-                    $turtle .= "\n$indent  $serialised";
-                } else {
-                    $turtle .= " ".$serialised;
+            // Keep the usual rdf:List shorthand, but don't discard annotations.
+            $propertyCount = count($node->propertyUris());
+            if ($node->countValues('rdf:type') === 1 and $node->isA('rdf:List')) {
+                $propertyCount--;
+                if ($node === $head and $propertyCount === 0) {
+                    $this->outputtedBnodes[$id] = true;
+                    return '( )';
                 }
             }
+
+            $first = $node->all('rdf:first');
+            $rest = $node->all('rdf:rest');
+            if ($propertyCount !== 2 or count($first) !== 1 or
+                count($rest) !== 1 or !($rest[0] instanceof Resource)) {
+                return $this->serialiseResource($head);
+            }
+            $cells[$id] = $first[0];
+            $node = $rest[0];
         }
-        if ($count) {
-            $turtle .= "\n$indent)";
-        } else {
-            $turtle .= " )";
+
+        // Only suppress the individual subjects once the whole list can be inlined.
+        $multiline = count($cells) > 1;
+        $turtle = '(';
+        foreach ($cells as $id => $value) {
+            $this->outputtedBnodes[$id] = true;
+            $turtle .= ($multiline ? "\n$indent  " : ' ') . $this->serialiseObject($value);
         }
-        return $turtle;
+        return $turtle . ($multiline ? "\n$indent)" : ' )');
     }
 
     /**
@@ -259,7 +270,12 @@ class Turtle extends Serialiser
                 }
 
                 if ($object instanceof Collection) {
-                    $turtle .= ' ' . $this->serialiseCollection($object, $indent);
+                    // Keep an expanded list explicit instead of rescanning every suffix.
+                    if ($property === RdfNamespace::get('rdf') . 'rest' and $object->isBNode()) {
+                        $turtle .= ' ' . $this->serialiseResource($object);
+                    } else {
+                        $turtle .= ' ' . $this->serialiseCollection($object, $indent);
+                    }
                 } elseif ($object instanceof Resource and $object->isBNode()) {
                     $id = $object->getBNodeId();
                     $rpcount = $this->reversePropertyCount($object);
