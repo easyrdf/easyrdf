@@ -557,6 +557,32 @@ class TurtleTest extends TestCase
         $this->assertStringEquals('Dog', $tail->get('rdf:first'));
     }
 
+    public function testSerialiseNestedCollectionsInExpandedList()
+    {
+        $this->graph->addLiteral('http://example.com/list', 'rdf:first', 'Cat');
+        $this->graph->addResource('http://example.com/list', 'rdf:rest', '_:tail');
+        $this->graph->addResource('_:tail', 'rdf:first', '_:empty');
+        $this->graph->addResource('_:tail', 'rdf:rest', '_:last');
+        $this->graph->addResource('_:last', 'rdf:first', '_:nested');
+        $this->graph->addResource('_:last', 'rdf:rest', 'rdf:nil');
+        $this->graph->addResource('_:empty', 'rdf:type', 'rdf:List');
+        $this->graph->addResource('_:nested', 'rdf:type', 'rdf:List');
+        $this->graph->addLiteral('_:nested', 'rdf:first', 'Dog');
+        $this->graph->addResource('_:nested', 'rdf:rest', 'rdf:nil');
+
+        $parsed = $this->roundTrip($this->graph);
+        $tail = $parsed->get('http://example.com/list', 'rdf:rest');
+        $empty = $tail->get('rdf:first');
+        $nested = $tail->get('rdf:rest/rdf:first');
+        $this->assertTrue($empty->isBNode());
+        $this->assertTrue($empty->isA('rdf:List'));
+        $this->assertFalse($empty->hasProperty('rdf:first'));
+        $this->assertTrue($nested->isBNode());
+        $this->assertTrue($nested->isA('rdf:List'));
+        $this->assertStringEquals('Dog', $nested->get('rdf:first'));
+        $this->assertSame($parsed->resource('rdf:nil'), $nested->get('rdf:rest'));
+    }
+
     public function testSerialiseCollectionWithMultipleFirstValues()
     {
         $this->graph->addResource('http://example.com/joe', 'foaf:pets', '_:head');

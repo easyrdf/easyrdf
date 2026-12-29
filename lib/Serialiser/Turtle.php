@@ -270,8 +270,9 @@ class Turtle extends Serialiser
                 }
 
                 if ($object instanceof Collection) {
-                    // Keep an expanded list explicit instead of rescanning every suffix.
-                    if ($property === RdfNamespace::get('rdf') . 'rest' and $object->isBNode()) {
+                    // Preserve nested list items and avoid rescanning each tail of an expanded list.
+                    $rdf = RdfNamespace::get('rdf');
+                    if ($object->isBNode() and ($property === $rdf . 'first' or $property === $rdf . 'rest')) {
                         $turtle .= ' ' . $this->serialiseResource($object);
                     } else {
                         $turtle .= ' ' . $this->serialiseCollection($object, $indent);
