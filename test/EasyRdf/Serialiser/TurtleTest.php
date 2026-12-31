@@ -470,6 +470,146 @@ class TurtleTest extends TestCase
         );
     }
 
+    private function roundTrip(Graph $graph)
+    {
+        $parsed = new Graph();
+        $parsed->parse($this->serialiser->serialise($graph, 'turtle'), 'turtle');
+        return $parsed;
+    }
+
+    public function testSerialiseCollectionWithBlankNodeItemsInAnyOrder()
+    {
+        foreach (array('_:owner', '_:head', '_:tail') as $firstSubject) {
+            $graph = new Graph();
+            $graph->addResource('_:owner', 'owl:withRestrictions', '_:head');
+            $graph->addResource('_:head', 'rdf:first', '_:min');
+            $graph->addResource('_:head', 'rdf:rest', '_:tail');
+            $graph->addResource('_:tail', 'rdf:first', '_:max');
+            $graph->addResource('_:tail', 'rdf:rest', 'rdf:nil');
+            $graph->addLiteral('_:min', 'xsd:minLength', '3');
+            $graph->addLiteral('_:max', 'xsd:maxLength', '8');
+
+            // Materialise this subject first to vary the order returned by Graph::resources().
+            $graph->resource($firstSubject);
+            $parsed = $this->roundTrip($graph);
+            $this->assertSame($graph->countTriples(), $parsed->countTriples(), $firstSubject);
+            $owner = $parsed->resourcesMatching('owl:withRestrictions')[0];
+            $head = $owner->get('owl:withRestrictions');
+            $this->assertStringEquals('3', $head->get('rdf:first')->get('xsd:minLength'));
+            $this->assertStringEquals('8', $head->get('rdf:rest')->get('rdf:first')->get('xsd:maxLength'));
+        }
+    }
+
+    public function testSerialiseSharedCollection()
+    {
+        $pets = $this->graph->newBNode('rdf:List');
+        $pets->append('Cat');
+        $this->graph->addResource('http://example.com/joe', 'foaf:pets', $pets);
+        $this->graph->addResource('http://example.com/amy', 'foaf:pets', $pets);
+
+        $parsed = $this->roundTrip($this->graph);
+        $head = $parsed->get('http://example.com/joe', 'foaf:pets');
+        $this->assertSame($head, $parsed->get('http://example.com/amy', 'foaf:pets'));
+        $this->assertTrue($head->isA('rdf:List'));
+        $this->assertStringEquals('Cat', $head->get('rdf:first'));
+    }
+
+    public function testSerialiseCollectionWithSharedTail()
+    {
+        $this->graph->addResource('http://example.com/joe', 'foaf:pets', '_:head');
+        $this->graph->addResource('http://example.com/amy', 'foaf:pets', '_:tail');
+        $this->graph->addLiteral('_:head', 'rdf:first', 'Cat');
+        $this->graph->addResource('_:head', 'rdf:rest', '_:tail');
+        $this->graph->addLiteral('_:tail', 'rdf:first', 'Dog');
+        $this->graph->addResource('_:tail', 'rdf:rest', 'rdf:nil');
+
+        $parsed = $this->roundTrip($this->graph);
+        $head = $parsed->get('http://example.com/joe', 'foaf:pets');
+        $tail = $parsed->get('http://example.com/amy', 'foaf:pets');
+        $this->assertSame($tail, $head->get('rdf:rest'));
+        $this->assertStringEquals('Cat', $head->get('rdf:first'));
+        $this->assertStringEquals('Dog', $tail->get('rdf:first'));
+    }
+
+    public function testSerialiseNamedCollection()
+    {
+        $this->graph->addResource('http://example.com/joe', 'foaf:pets', 'http://example.com/list');
+        $this->graph->addLiteral('http://example.com/list', 'rdf:first', 'Cat');
+        $this->graph->addResource('http://example.com/list', 'rdf:rest', 'rdf:nil');
+
+        $parsed = $this->roundTrip($this->graph);
+        $head = $parsed->get('http://example.com/joe', 'foaf:pets');
+        $this->assertSame('http://example.com/list', $head->getUri());
+        $this->assertStringEquals('Cat', $head->get('rdf:first'));
+    }
+
+    public function testSerialiseCollectionWithAnnotatedTail()
+    {
+        $pets = $this->graph->newBNode('rdf:List');
+        $pets->append('Cat');
+        $pets->append('Dog');
+        $pets->get('rdf:rest')->addLiteral('rdfs:label', 'Last pet');
+        $this->graph->addResource('http://example.com/joe', 'foaf:pets', $pets);
+
+        $parsed = $this->roundTrip($this->graph);
+        $tail = $parsed->get('http://example.com/joe', 'foaf:pets')->get('rdf:rest');
+        $this->assertStringEquals('Last pet', $tail->get('rdfs:label'));
+        $this->assertStringEquals('Dog', $tail->get('rdf:first'));
+    }
+
+    public function testSerialiseNestedCollectionsInExpandedList()
+    {
+        $this->graph->addLiteral('http://example.com/list', 'rdf:first', 'Cat');
+        $this->graph->addResource('http://example.com/list', 'rdf:rest', '_:tail');
+        $this->graph->addResource('_:tail', 'rdf:first', '_:empty');
+        $this->graph->addResource('_:tail', 'rdf:rest', '_:last');
+        $this->graph->addResource('_:last', 'rdf:first', '_:nested');
+        $this->graph->addResource('_:last', 'rdf:rest', 'rdf:nil');
+        $this->graph->addResource('_:empty', 'rdf:type', 'rdf:List');
+        $this->graph->addResource('_:nested', 'rdf:type', 'rdf:List');
+        $this->graph->addLiteral('_:nested', 'rdf:first', 'Dog');
+        $this->graph->addResource('_:nested', 'rdf:rest', 'rdf:nil');
+
+        $parsed = $this->roundTrip($this->graph);
+        $tail = $parsed->get('http://example.com/list', 'rdf:rest');
+        $empty = $tail->get('rdf:first');
+        $nested = $tail->get('rdf:rest/rdf:first');
+        $this->assertTrue($empty->isBNode());
+        $this->assertTrue($empty->isA('rdf:List'));
+        $this->assertFalse($empty->hasProperty('rdf:first'));
+        $this->assertTrue($nested->isBNode());
+        $this->assertTrue($nested->isA('rdf:List'));
+        $this->assertStringEquals('Dog', $nested->get('rdf:first'));
+        $this->assertSame($parsed->resource('rdf:nil'), $nested->get('rdf:rest'));
+    }
+
+    public function testSerialiseCollectionWithMultipleFirstValues()
+    {
+        $this->graph->addResource('http://example.com/joe', 'foaf:pets', '_:head');
+        $this->graph->addLiteral('_:head', 'rdf:first', array('Cat', 'Dog'));
+        $this->graph->addResource('_:head', 'rdf:rest', 'rdf:nil');
+
+        $parsed = $this->roundTrip($this->graph);
+        $head = $parsed->get('http://example.com/joe', 'foaf:pets');
+        $this->assertTrue($head->hasProperty('rdf:first', 'Cat'));
+        $this->assertTrue($head->hasProperty('rdf:first', 'Dog'));
+    }
+
+    public function testSerialiseCollectionWithMultipleRestValues()
+    {
+        $this->graph->addResource('http://example.com/joe', 'foaf:pets', '_:head');
+        $this->graph->addLiteral('_:head', 'rdf:first', 'Cat');
+        $this->graph->addResource('_:head', 'rdf:rest', 'rdf:nil');
+        $this->graph->addResource('_:head', 'rdf:rest', '_:tail');
+        $this->graph->addLiteral('_:tail', 'rdf:first', 'Dog');
+        $this->graph->addResource('_:tail', 'rdf:rest', 'rdf:nil');
+
+        $parsed = $this->roundTrip($this->graph);
+        $head = $parsed->get('http://example.com/joe', 'foaf:pets');
+        $this->assertCount(2, $head->allResources('rdf:rest'));
+        $this->assertStringEquals('Dog', $head->all('rdf:rest/rdf:first')[0]);
+    }
+
     public function testSerialiseLang()
     {
         $joe = $this->graph->resource('http://example.com/joe#me');
